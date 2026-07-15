@@ -30,8 +30,8 @@ static void             *isActive = &isActive;
 
 + (void)load {
     plugin = [zestyWin sharedInstance];
-    NSInteger osx_ver = [[NSProcessInfo processInfo] operatingSystemVersion].minorVersion;
-    if (osx_ver > 9) {
+    NSOperatingSystemVersion osVersion = [[NSProcessInfo processInfo] operatingSystemVersion];
+    if (osVersion.majorVersion >= 10) {
         vibrantClass=NSClassFromString(@"NSVisualEffectView");
         if (vibrantClass)
         {
@@ -44,7 +44,7 @@ static void             *isActive = &isActive;
                                                          selector:@selector(zest_WindowDidBecomeKey:)
                                                              name:NSWindowDidBecomeKeyNotification
                                                            object:nil];
-                NSLog(@"OS X 10.%ld, zestyWin loaded...", (long)osx_ver);
+                NSLog(@"macOS %ld.%ld, zestyWin loaded...", (long)osVersion.majorVersion, (long)osVersion.minorVersion);
             }
         }
     }
