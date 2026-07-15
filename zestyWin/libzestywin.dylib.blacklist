@@ -205,3 +205,7 @@ Electron Helper (Plugin)
 Electron Helper (Renderer)
 Raycast Beta
 Raycast.app
+node
+com.apple.WebKit.WebContent
+com.apple.WebKit.GPU
+com.apple.WebKit.Networking
