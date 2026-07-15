@@ -17,8 +17,10 @@ $(TARGET): zestyWin/zestyWin.m
 		-install_name @rpath/libzestywin.dylib -o $@ $<
 
 install: $(TARGET)
-	sudo install -m 755 $(TARGET) $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib
-	sudo install -m 644 $(BLACKLIST) $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib.blacklist
+	install -m 755 $(TARGET) $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib.new
+	mv -f $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib.new $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib
+	install -m 644 $(BLACKLIST) $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib.blacklist.new
+	mv -f $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib.blacklist.new $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib.blacklist
 
 clean:
 	rm -f $(TARGET)

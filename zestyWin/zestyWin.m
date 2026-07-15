@@ -9,13 +9,23 @@
 @import AppKit;
 #import <objc/runtime.h>
 
+@interface ZestyBackgroundEffectView : NSVisualEffectView
+@end
+
+@implementation ZestyBackgroundEffectView
+
+- (NSView *)hitTest:(NSPoint)point {
+    return nil;
+}
+
+@end
+
 @interface zestyWin : NSObject
 @end
 
 zestyWin                *plugin;
 static NSUserDefaults   *sharedPrefs = nil;
 static NSDictionary     *sharedDict = nil;
-static Class            vibrantClass = nil;
 static void             *isActive = &isActive;
 
 @implementation zestyWin
@@ -29,24 +39,50 @@ static void             *isActive = &isActive;
 }
 
 + (void)load {
-    plugin = [zestyWin sharedInstance];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[zestyWin sharedInstance] zest_start];
+    });
+}
+
+- (void)zest_start {
+    NSAssert([NSThread isMainThread], @"zestyWin must initialize on the main thread");
+
+    plugin = self;
+    [self zest_initializePrefs];
+
+    NSString *bundleIdentifier = [[NSBundle mainBundle] bundleIdentifier];
+    if (bundleIdentifier.length > 0 && [sharedDict objectForKey:bundleIdentifier] != nil) {
+        return;
+    }
+
+    NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
+    [notificationCenter addObserver:self
+                           selector:@selector(zest_WindowDidBecomeKey:)
+                               name:NSWindowDidBecomeKeyNotification
+                             object:nil];
+    [notificationCenter addObserver:self
+                           selector:@selector(zest_applicationDidFinishLaunching:)
+                               name:NSApplicationDidFinishLaunchingNotification
+                             object:nil];
+
+    [self zest_addEffectsToExistingWindows];
+
     NSOperatingSystemVersion osVersion = [[NSProcessInfo processInfo] operatingSystemVersion];
-    if (osVersion.majorVersion >= 10) {
-        vibrantClass=NSClassFromString(@"NSVisualEffectView");
-        if (vibrantClass)
-        {
-            [plugin zest_initializePrefs];
-            if (![sharedDict objectForKey:[[NSBundle mainBundle] bundleIdentifier]])
-            {
-                for (NSWindow *win in [[NSApplication sharedApplication] windows])
-                    [plugin zest_addVisualEffectView:win];
-                [[NSNotificationCenter defaultCenter] addObserver:plugin
-                                                         selector:@selector(zest_WindowDidBecomeKey:)
-                                                             name:NSWindowDidBecomeKeyNotification
-                                                           object:nil];
-                NSLog(@"macOS %ld.%ld, zestyWin loaded...", (long)osVersion.majorVersion, (long)osVersion.minorVersion);
-            }
-        }
+    NSLog(@"macOS %ld.%ld, zestyWin loaded...", (long)osVersion.majorVersion, (long)osVersion.minorVersion);
+}
+
+- (void)zest_applicationDidFinishLaunching:(NSNotification *)notification {
+    [self zest_addEffectsToExistingWindows];
+}
+
+- (void)zest_addEffectsToExistingWindows {
+    NSApplication *application = NSApp;
+    if (application == nil) {
+        return;
+    }
+
+    for (NSWindow *window in application.windows) {
+        [self zest_addVisualEffectView:window];
     }
 }
 
@@ -55,15 +91,33 @@ static void             *isActive = &isActive;
 }
 
 - (void)zest_addVisualEffectView:(NSWindow*)theWindow {
-    if (!objc_getAssociatedObject(theWindow, isActive))
-    {
-        NSVisualEffectView *vibrant=[[vibrantClass alloc] initWithFrame:[[theWindow contentView] bounds]];
-        [vibrant setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
-        [vibrant setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
-        [vibrant setIdentifier:@"cView"];
-        [[theWindow contentView] addSubview:vibrant positioned:NSWindowBelow relativeTo:nil];
-        objc_setAssociatedObject(theWindow, isActive, [NSNumber numberWithBool:true], OBJC_ASSOCIATION_RETAIN);
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self zest_addVisualEffectView:theWindow];
+        });
+        return;
     }
+
+    NSView *contentView = theWindow.contentView;
+    if (contentView == nil || objc_getAssociatedObject(contentView, isActive) != nil) {
+        return;
+    }
+
+    NSView *windowFrameView = contentView.superview;
+    if (windowFrameView == nil) {
+        return;
+    }
+
+    ZestyBackgroundEffectView *effectView = [[ZestyBackgroundEffectView alloc] initWithFrame:contentView.frame];
+    effectView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    effectView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    effectView.material = NSVisualEffectMaterialHUDWindow;
+    effectView.state = NSVisualEffectStateActive;
+    effectView.identifier = @"zestyWin.backgroundEffect";
+
+    [windowFrameView addSubview:effectView positioned:NSWindowBelow relativeTo:contentView];
+
+    objc_setAssociatedObject(contentView, isActive, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(void)zest_initializePrefs {
