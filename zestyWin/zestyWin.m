@@ -673,7 +673,7 @@ static CGRect zest_invokeRect(id target, SEL selector) {
         sharedDict = [sharedPrefs dictionaryRepresentation];
     }
     // Blacklist
-    NSArray *blacklist = @[ @"com.apple.finder", @"com.apple.iTunes", @"com.apple.Terminal", @"com.sublimetext.2", @"com.sublimetext.3", @"com.apple.dt.Xcode", @"com.MrKai77.Loop", @"com.apple.Siri", @"com.apple.MenuBarAgent", @"com.apple.controlcenter", @"com.apple.systemuiserver", @"com.apple.notificationcenterui", @"com.google.Chrome.canary", @"com.google.Chrome", @"com.apple.TextEdit", @"org.w0lf.cDock"];
+    NSArray *blacklist = @[ @"com.apple.finder", @"com.apple.iTunes", @"com.apple.Terminal", @"com.sublimetext.2", @"com.sublimetext.3", @"com.apple.dt.Xcode", @"com.MrKai77.Loop", @"com.apple.Siri", @"com.apple.MenuBarAgent", @"com.apple.controlcenter", @"com.apple.systemuiserver", @"com.apple.IconComposer", @"com.apple.notificationcenterui", @"com.google.Chrome.canary", @"com.google.Chrome", @"com.apple.TextEdit", @"org.w0lf.cDock"];
     for (id item in blacklist)
         if ([sharedDict objectForKey:item] == nil)
             [sharedPrefs setInteger:0 forKey:item];
