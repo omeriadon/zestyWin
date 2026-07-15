@@ -28,8 +28,7 @@
 zestyWin                *plugin;
 static NSUserDefaults   *sharedPrefs = nil;
 static NSDictionary     *sharedDict = nil;
-static void             *isActive = &isActive;
-static void             *lastBackgroundScan = &lastBackgroundScan;
+static void             *backgroundEffect = &backgroundEffect;
 
 @implementation zestyWin
 
@@ -99,14 +98,7 @@ static void             *lastBackgroundScan = &lastBackgroundScan;
 
 - (void)zest_windowDidUpdate:(NSNotification *)notification {
     NSWindow *window = notification.object;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    NSNumber *lastScan = objc_getAssociatedObject(window, lastBackgroundScan);
-    if (lastScan != nil && now - lastScan.doubleValue < 0.25) {
-        return;
-    }
-
-    objc_setAssociatedObject(window, lastBackgroundScan, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [self zest_clearScrollableBackgroundsInView:window.contentView];
+    [self zest_addVisualEffectView:window];
 }
 
 - (BOOL)zest_shouldClearScrollView:(NSScrollView *)scrollView {
@@ -121,6 +113,34 @@ static void             *lastBackgroundScan = &lastBackgroundScan;
     }
 
     return YES;
+}
+
+- (void)zest_clearLargeContainerBackgroundInView:(NSView *)view {
+    if ([view isKindOfClass:[NSControl class]] ||
+        [view isKindOfClass:[NSVisualEffectView class]] ||
+        [view isKindOfClass:[NSScrollView class]] ||
+        [view isKindOfClass:[NSClipView class]] ||
+        [view isKindOfClass:[NSTableRowView class]] ||
+        [view isKindOfClass:[NSCollectionView class]]) {
+        return;
+    }
+
+    CALayer *layer = view.layer;
+    if (layer == nil || layer.backgroundColor == nil || layer.contents != nil) {
+        return;
+    }
+
+    NSView *rootView = view.window.contentView;
+    if (rootView == nil || NSWidth(rootView.bounds) <= 0.0 || NSHeight(rootView.bounds) <= 0.0) {
+        return;
+    }
+
+    NSRect frameInRoot = [view convertRect:view.bounds toView:rootView];
+    BOOL spansMostOfWindowWidth = NSWidth(frameInRoot) >= NSWidth(rootView.bounds) * 0.75;
+    BOOL spansMostOfWindowHeight = NSHeight(frameInRoot) >= NSHeight(rootView.bounds) * 0.75;
+    if (spansMostOfWindowWidth && spansMostOfWindowHeight) {
+        layer.backgroundColor = nil;
+    }
 }
 
 - (void)zest_clearSwiftUIGroupBackgroundInView:(NSView *)view {
@@ -141,9 +161,9 @@ static void             *lastBackgroundScan = &lastBackgroundScan;
         }
 
         NSString *layerClassName = NSStringFromClass(sublayer.class);
-        if ([layerClassName isEqualToString:@"CALayer"]) {
+        if ([layerClassName isEqualToString:@"CALayer"] && sublayer.backgroundColor != nil) {
             sublayer.backgroundColor = nil;
-        } else if ([layerClassName containsString:@"ChameleonLayer"]) {
+        } else if ([layerClassName containsString:@"ChameleonLayer"] && sublayer.opacity != 0.0) {
             sublayer.opacity = 0.0;
         }
     }
@@ -154,29 +174,49 @@ static void             *lastBackgroundScan = &lastBackgroundScan;
         return;
     }
 
+    [self zest_clearLargeContainerBackgroundInView:view];
     [self zest_clearSwiftUIGroupBackgroundInView:view];
 
     if ([view isKindOfClass:[NSScrollView class]]) {
         NSScrollView *scrollView = (NSScrollView *)view;
         if ([self zest_shouldClearScrollView:scrollView]) {
-            scrollView.drawsBackground = NO;
-            scrollView.backgroundColor = NSColor.clearColor;
-            scrollView.contentView.drawsBackground = NO;
-            scrollView.contentView.backgroundColor = NSColor.clearColor;
+            if (scrollView.drawsBackground) {
+                scrollView.drawsBackground = NO;
+            }
+            if (scrollView.backgroundColor.alphaComponent != 0.0) {
+                scrollView.backgroundColor = NSColor.clearColor;
+            }
+            if (scrollView.contentView.drawsBackground) {
+                scrollView.contentView.drawsBackground = NO;
+            }
+            if (scrollView.contentView.backgroundColor.alphaComponent != 0.0) {
+                scrollView.contentView.backgroundColor = NSColor.clearColor;
+            }
         }
     } else if ([view isKindOfClass:[NSClipView class]]) {
         NSClipView *clipView = (NSClipView *)view;
         NSScrollView *scrollView = clipView.enclosingScrollView;
         if (scrollView != nil && [self zest_shouldClearScrollView:scrollView]) {
-            clipView.drawsBackground = NO;
-            clipView.backgroundColor = NSColor.clearColor;
+            if (clipView.drawsBackground) {
+                clipView.drawsBackground = NO;
+            }
+            if (clipView.backgroundColor.alphaComponent != 0.0) {
+                clipView.backgroundColor = NSColor.clearColor;
+            }
         }
     }
 
     if ([view isKindOfClass:[NSTableView class]]) {
-        ((NSTableView *)view).backgroundColor = NSColor.clearColor;
+        NSTableView *tableView = (NSTableView *)view;
+        if (tableView.backgroundColor.alphaComponent != 0.0) {
+            tableView.backgroundColor = NSColor.clearColor;
+        }
     } else if ([view isKindOfClass:[NSCollectionView class]]) {
-        ((NSCollectionView *)view).backgroundColors = @[ NSColor.clearColor ];
+        NSCollectionView *collectionView = (NSCollectionView *)view;
+        if (collectionView.backgroundColors.count != 1 ||
+            collectionView.backgroundColors.firstObject.alphaComponent != 0.0) {
+            collectionView.backgroundColors = @[ NSColor.clearColor ];
+        }
     }
 
     for (NSView *subview in view.subviews.copy) {
@@ -197,27 +237,44 @@ static void             *lastBackgroundScan = &lastBackgroundScan;
         return;
     }
 
-    [self zest_clearScrollableBackgroundsInView:contentView];
-
-    if (objc_getAssociatedObject(contentView, isActive) != nil) {
-        return;
-    }
-
     NSView *windowFrameView = contentView.superview;
     if (windowFrameView == nil) {
         return;
     }
 
-    ZestyBackgroundEffectView *effectView = [[ZestyBackgroundEffectView alloc] initWithFrame:contentView.frame];
-    effectView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    effectView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    effectView.material = NSVisualEffectMaterialHUDWindow;
-    effectView.state = NSVisualEffectStateActive;
-    effectView.identifier = @"zestyWin.backgroundEffect";
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
 
-    [windowFrameView addSubview:effectView positioned:NSWindowBelow relativeTo:contentView];
+    [self zest_clearScrollableBackgroundsInView:contentView];
 
-    objc_setAssociatedObject(contentView, isActive, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ZestyBackgroundEffectView *effectView = objc_getAssociatedObject(theWindow, backgroundEffect);
+    if (effectView == nil) {
+        effectView = [[ZestyBackgroundEffectView alloc] initWithFrame:contentView.frame];
+        effectView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        effectView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        effectView.material = NSVisualEffectMaterialHUDWindow;
+        effectView.state = NSVisualEffectStateActive;
+        effectView.identifier = @"zestyWin.backgroundEffect";
+        objc_setAssociatedObject(theWindow, backgroundEffect, effectView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    if (!NSEqualRects(effectView.frame, contentView.frame)) {
+        effectView.frame = contentView.frame;
+    }
+
+    NSArray<NSView *> *frameSubviews = windowFrameView.subviews;
+    NSUInteger contentIndex = [frameSubviews indexOfObjectIdenticalTo:contentView];
+    NSUInteger effectIndex = [frameSubviews indexOfObjectIdenticalTo:effectView];
+    BOOL effectNeedsRepositioning = effectView.superview != windowFrameView ||
+                                    effectIndex == NSNotFound ||
+                                    contentIndex == NSNotFound ||
+                                    effectIndex > contentIndex;
+    if (effectNeedsRepositioning) {
+        [effectView removeFromSuperview];
+        [windowFrameView addSubview:effectView positioned:NSWindowBelow relativeTo:contentView];
+    }
+
+    [CATransaction commit];
 }
 
 -(void)zest_initializePrefs {
