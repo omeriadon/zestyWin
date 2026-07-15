@@ -2,6 +2,7 @@ SDKROOT := $(shell xcrun --show-sdk-path)
 CC := $(shell xcrun -f clang)
 ARCHS := -arch arm64 -arch arm64e
 TARGET := build/libzestywin.dylib
+BLACKLIST := zestyWin/libzestywin.dylib.blacklist
 AMMONIA_TWEAKS_DIR := /var/ammonia/core/tweaks
 
 .PHONY: all clean install
@@ -17,6 +18,7 @@ $(TARGET): zestyWin/zestyWin.m
 
 install: $(TARGET)
 	sudo install -m 755 $(TARGET) $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib
+	sudo install -m 644 $(BLACKLIST) $(AMMONIA_TWEAKS_DIR)/libzestywin.dylib.blacklist
 
 clean:
 	rm -f $(TARGET)
