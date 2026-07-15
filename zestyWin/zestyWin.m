@@ -32,6 +32,7 @@ static void             *backgroundEffect = &backgroundEffect;
 static void             *deferredCleanupPending = &deferredCleanupPending;
 static void             *suppressesLayerBackground = &suppressesLayerBackground;
 static void             *suppressesLayerOpacity = &suppressesLayerOpacity;
+static void             *calendarGridOverlay = &calendarGridOverlay;
 static IMP              originalLayerSetBackgroundColor = NULL;
 static IMP              originalLayerSetOpacity = NULL;
 
@@ -61,6 +62,42 @@ static void zest_installLayerHooks(void) {
         Method opacityMethod = class_getInstanceMethod(CALayer.class, @selector(setOpacity:));
         originalLayerSetOpacity = method_setImplementation(opacityMethod, (IMP)zest_layerSetOpacity);
     });
+}
+
+static id zest_invokeObject(id target, SEL selector) {
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return nil;
+    }
+
+    IMP implementation = [target methodForSelector:selector];
+    return ((id (*)(id, SEL))implementation)(target, selector);
+}
+
+static void zest_invokeObjectArgument(id target, SEL selector, id argument) {
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return;
+    }
+
+    IMP implementation = [target methodForSelector:selector];
+    ((void (*)(id, SEL, id))implementation)(target, selector, argument);
+}
+
+static void zest_invokeBooleanArgument(id target, SEL selector, BOOL argument) {
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return;
+    }
+
+    IMP implementation = [target methodForSelector:selector];
+    ((void (*)(id, SEL, BOOL))implementation)(target, selector, argument);
+}
+
+static CGRect zest_invokeRect(id target, SEL selector) {
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return CGRectZero;
+    }
+
+    IMP implementation = [target methodForSelector:selector];
+    return ((CGRect (*)(id, SEL))implementation)(target, selector);
 }
 
 @implementation zestyWin
@@ -149,6 +186,17 @@ static void zest_installLayerHooks(void) {
            ![path containsString:@"/ExtensionKit/Extensions/"];
 }
 
+- (BOOL)zest_shouldProcessWindow:(NSWindow *)window {
+    if (window == nil || window.level >= NSMainMenuWindowLevel) {
+        return NO;
+    }
+
+    NSString *className = NSStringFromClass(window.class);
+    return ![className containsString:@"Menu"] &&
+           ![className containsString:@"StatusBar"] &&
+           ![className containsString:@"Popover"];
+}
+
 - (void)zest_suppressBackgroundForLayer:(CALayer *)layer {
     if (layer == nil) {
         return;
@@ -214,7 +262,7 @@ static void zest_installLayerHooks(void) {
 - (BOOL)zest_shouldClearScrollView:(NSScrollView *)scrollView {
     NSView *documentView = scrollView.documentView;
     if ([documentView isKindOfClass:[NSTextView class]]) {
-        return NO;
+        return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Notes"];
     }
 
     NSString *documentClassName = NSStringFromClass(documentView.class);
@@ -223,6 +271,116 @@ static void zest_installLayerHooks(void) {
     }
 
     return YES;
+}
+
+- (void)zest_installCalendarGridForLayer:(CALayer *)layer {
+    CAReplicatorLayer *replicator = objc_getAssociatedObject(layer, calendarGridOverlay);
+    if (replicator == nil) {
+        replicator = [CAReplicatorLayer layer];
+        CALayer *line = [CALayer layer];
+        line.backgroundColor = [NSColor.separatorColor colorWithAlphaComponent:0.45].CGColor;
+        [replicator addSublayer:line];
+        [layer addSublayer:replicator];
+        objc_setAssociatedObject(layer, calendarGridOverlay, replicator,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (replicator.superlayer != layer) {
+        [layer addSublayer:replicator];
+    }
+
+    CGFloat hourHeight = CGRectGetHeight(layer.bounds) / 24.0;
+    replicator.frame = layer.bounds;
+    replicator.instanceCount = 25;
+    replicator.instanceTransform = CATransform3DMakeTranslation(0.0, hourHeight, 0.0);
+    replicator.sublayers.firstObject.frame = CGRectMake(0.0, 0.0,
+                                                        CGRectGetWidth(layer.bounds), 0.5);
+}
+
+- (void)zest_clearTargetApplicationBackgroundInView:(NSView *)view {
+    NSString *bundleIdentifier = NSBundle.mainBundle.bundleIdentifier;
+    NSString *className = NSStringFromClass(view.class);
+
+    if ([bundleIdentifier isEqualToString:@"com.apple.Notes"]) {
+        if ([className isEqualToString:@"_NSScrollViewContentBackgroundView"]) {
+            view.hidden = YES;
+        } else if ([view isKindOfClass:[NSTextView class]]) {
+            NSTextView *textView = (NSTextView *)view;
+            textView.drawsBackground = NO;
+            textView.backgroundColor = NSColor.clearColor;
+            [self zest_suppressBackgroundForLayer:textView.layer];
+        }
+        return;
+    }
+
+    if ([bundleIdentifier isEqualToString:@"com.apple.reminders"] &&
+        [className isEqualToString:@"RemindersUICore.TTRMBackgroundView"]) {
+        [self zest_suppressBackgroundForLayer:view.layer];
+        return;
+    }
+
+    if (![bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
+        return;
+    }
+
+    static NSSet<NSString *> *calendarBackgroundClasses;
+    static dispatch_once_t calendarClassesOnceToken;
+    dispatch_once(&calendarClassesOnceToken, ^{
+        calendarBackgroundClasses = [NSSet setWithArray:@[
+            @"CalUICalendarContainerView",
+            @"CalUIWeekContentView",
+            @"CalUICanvasFrameView",
+            @"CalUIDayLayerView",
+            @"CalUIDayLayerGridlineView",
+            @"CalUIAllDayView",
+            @"CalUIDateBannerView",
+            @"CalUIHardPocketView"
+        ]];
+    });
+    if (![calendarBackgroundClasses containsObject:className]) {
+        return;
+    }
+
+    [self zest_suppressBackgroundForLayer:view.layer];
+    if ([className isEqualToString:@"CalUIDayLayerGridlineView"]) {
+        [self zest_installCalendarGridForLayer:view.layer];
+    }
+}
+
+- (void)zest_clearMessagesUIKitView:(id)view rootSize:(CGSize)rootSize {
+    NSString *className = NSStringFromClass([view class]);
+    Class scrollViewClass = NSClassFromString(@"UIScrollView");
+    CGRect bounds = zest_invokeRect(view, @selector(bounds));
+    BOOL fillsRoot = rootSize.width > 0.0 && rootSize.height > 0.0 &&
+                     CGRectGetWidth(bounds) >= rootSize.width * 0.75 &&
+                     CGRectGetHeight(bounds) >= rootSize.height * 0.75;
+    BOOL isScrollView = scrollViewClass != Nil && [view isKindOfClass:scrollViewClass];
+    BOOL isExplicitBackground = [className containsString:@"CKGradientReferenceView"];
+    BOOL isRootFillView = [className isEqualToString:@"UIView"] && fillsRoot;
+
+    if (isScrollView || isExplicitBackground || isRootFillView) {
+        id clearColor = zest_invokeObject(NSClassFromString(@"UIColor"), @selector(clearColor));
+        zest_invokeObjectArgument(view, @selector(setBackgroundColor:), clearColor);
+        zest_invokeBooleanArgument(view, @selector(setOpaque:), NO);
+        [self zest_suppressBackgroundForLayer:zest_invokeObject(view, @selector(layer))];
+    }
+
+    NSArray *subviews = zest_invokeObject(view, @selector(subviews));
+    for (id subview in subviews.copy) {
+        [self zest_clearMessagesUIKitView:subview rootSize:rootSize];
+    }
+}
+
+- (void)zest_clearMessagesUIKitBackgrounds {
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) {
+        return;
+    }
+
+    Class applicationClass = NSClassFromString(@"UIApplication");
+    id application = zest_invokeObject(applicationClass, @selector(sharedApplication));
+    NSArray *windows = zest_invokeObject(application, @selector(windows));
+    for (id window in windows.copy) {
+        CGRect bounds = zest_invokeRect(window, @selector(bounds));
+        [self zest_clearMessagesUIKitView:window rootSize:bounds.size];
+    }
 }
 
 - (void)zest_clearLargeContainerBackgroundInView:(NSView *)view {
@@ -334,6 +492,7 @@ static void zest_installLayerHooks(void) {
         return;
     }
 
+    [self zest_clearTargetApplicationBackgroundInView:view];
     [self zest_clearLargeContainerBackgroundInView:view];
     [self zest_clearSwiftUIGroupBackgroundInView:view];
     [self zest_clearSwiftUIFlatHostingBackgroundInView:view];
@@ -402,6 +561,13 @@ static void zest_installLayerHooks(void) {
         return;
     }
 
+    if (![self zest_shouldProcessWindow:theWindow]) {
+        ZestyBackgroundEffectView *effectView = objc_getAssociatedObject(theWindow, backgroundEffect);
+        [effectView removeFromSuperview];
+        objc_setAssociatedObject(theWindow, backgroundEffect, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
     NSView *contentView = theWindow.contentView;
     if (contentView == nil) {
         return;
@@ -416,6 +582,7 @@ static void zest_installLayerHooks(void) {
     [CATransaction setDisableActions:YES];
 
     [self zest_clearScrollableBackgroundsInView:contentView];
+    [self zest_clearMessagesUIKitBackgrounds];
 
     ZestyBackgroundEffectView *effectView = objc_getAssociatedObject(theWindow, backgroundEffect);
     if (![self zest_shouldInstallEffectInCurrentProcess]) {
@@ -479,6 +646,11 @@ static void zest_installLayerHooks(void) {
 }
 
 - (void)zest_addVisualEffectView:(NSWindow *)theWindow {
+    if (![self zest_shouldProcessWindow:theWindow]) {
+        [self zest_reconcileWindow:theWindow];
+        return;
+    }
+
     [self zest_reconcileWindow:theWindow];
     [self zest_scheduleDeferredCleanupForWindow:theWindow];
 }
@@ -490,7 +662,7 @@ static void zest_installLayerHooks(void) {
         sharedDict = [sharedPrefs dictionaryRepresentation];
     }
     // Blacklist
-    NSArray *blacklist = @[ @"com.apple.finder", @"com.apple.iTunes", @"com.apple.Terminal", @"com.sublimetext.2", @"com.sublimetext.3", @"com.apple.notificationcenterui", @"com.google.Chrome.canary", @"com.google.Chrome", @"com.apple.TextEdit", @"org.w0lf.cDock"];
+    NSArray *blacklist = @[ @"com.apple.finder", @"com.apple.iTunes", @"com.apple.Terminal", @"com.sublimetext.2", @"com.sublimetext.3", @"com.apple.dt.Xcode", @"com.MrKai77.Loop", @"com.apple.notificationcenterui", @"com.google.Chrome.canary", @"com.google.Chrome", @"com.apple.TextEdit", @"org.w0lf.cDock"];
     for (id item in blacklist)
         if ([sharedDict objectForKey:item] == nil)
             [sharedPrefs setInteger:0 forKey:item];
