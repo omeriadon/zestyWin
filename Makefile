@@ -13,7 +13,7 @@ $(TARGET): zestyWin/zestyWin.m
 	@mkdir -p build
 	$(CC) -dynamiclib -fobjc-arc -fmodules -O2 $(ARCHS) -isysroot $(SDKROOT) \
 		-mmacosx-version-min=11.0 \
-		-framework Foundation -framework AppKit -framework Cocoa \
+		-framework Foundation -framework AppKit -framework Cocoa -framework QuartzCore \
 		-install_name @rpath/libzestywin.dylib -o $@ $<
 
 install: $(TARGET)

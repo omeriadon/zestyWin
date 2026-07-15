@@ -7,7 +7,9 @@
 //
 
 @import AppKit;
+@import QuartzCore;
 #import <objc/runtime.h>
+#import <math.h>
 
 @interface ZestyBackgroundEffectView : NSVisualEffectView
 @end
@@ -27,6 +29,7 @@ zestyWin                *plugin;
 static NSUserDefaults   *sharedPrefs = nil;
 static NSDictionary     *sharedDict = nil;
 static void             *isActive = &isActive;
+static void             *lastBackgroundScan = &lastBackgroundScan;
 
 @implementation zestyWin
 
@@ -64,6 +67,10 @@ static void             *isActive = &isActive;
                            selector:@selector(zest_applicationDidFinishLaunching:)
                                name:NSApplicationDidFinishLaunchingNotification
                              object:nil];
+    [notificationCenter addObserver:self
+                           selector:@selector(zest_windowDidUpdate:)
+                               name:NSWindowDidUpdateNotification
+                             object:nil];
 
     [self zest_addEffectsToExistingWindows];
 
@@ -90,6 +97,93 @@ static void             *isActive = &isActive;
     [plugin zest_addVisualEffectView:[notification object]];
 }
 
+- (void)zest_windowDidUpdate:(NSNotification *)notification {
+    NSWindow *window = notification.object;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    NSNumber *lastScan = objc_getAssociatedObject(window, lastBackgroundScan);
+    if (lastScan != nil && now - lastScan.doubleValue < 0.25) {
+        return;
+    }
+
+    objc_setAssociatedObject(window, lastBackgroundScan, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self zest_clearScrollableBackgroundsInView:window.contentView];
+}
+
+- (BOOL)zest_shouldClearScrollView:(NSScrollView *)scrollView {
+    NSView *documentView = scrollView.documentView;
+    if ([documentView isKindOfClass:[NSTextView class]]) {
+        return NO;
+    }
+
+    NSString *documentClassName = NSStringFromClass(documentView.class);
+    if ([documentClassName containsString:@"WK"] || [documentClassName containsString:@"WebView"]) {
+        return NO;
+    }
+
+    return YES;
+}
+
+- (void)zest_clearSwiftUIGroupBackgroundInView:(NSView *)view {
+    NSString *className = NSStringFromClass(view.class);
+    if (![className containsString:@"HostingScrollView"] ||
+        ![className containsString:@"PlatformGroupContainer"]) {
+        return;
+    }
+
+    CGFloat viewWidth = NSWidth(view.bounds);
+    for (CALayer *sublayer in view.layer.sublayers.copy) {
+        CGRect frame = sublayer.frame;
+        BOOL spansScrollWidth = fabs(CGRectGetMinX(frame)) < 0.5 &&
+                                fabs(CGRectGetMinY(frame)) < 0.5 &&
+                                fabs(CGRectGetWidth(frame) - viewWidth) < 0.5;
+        if (!spansScrollWidth) {
+            continue;
+        }
+
+        NSString *layerClassName = NSStringFromClass(sublayer.class);
+        if ([layerClassName isEqualToString:@"CALayer"]) {
+            sublayer.backgroundColor = nil;
+        } else if ([layerClassName containsString:@"ChameleonLayer"]) {
+            sublayer.opacity = 0.0;
+        }
+    }
+}
+
+- (void)zest_clearScrollableBackgroundsInView:(NSView *)view {
+    if (view == nil || [view isKindOfClass:[ZestyBackgroundEffectView class]]) {
+        return;
+    }
+
+    [self zest_clearSwiftUIGroupBackgroundInView:view];
+
+    if ([view isKindOfClass:[NSScrollView class]]) {
+        NSScrollView *scrollView = (NSScrollView *)view;
+        if ([self zest_shouldClearScrollView:scrollView]) {
+            scrollView.drawsBackground = NO;
+            scrollView.backgroundColor = NSColor.clearColor;
+            scrollView.contentView.drawsBackground = NO;
+            scrollView.contentView.backgroundColor = NSColor.clearColor;
+        }
+    } else if ([view isKindOfClass:[NSClipView class]]) {
+        NSClipView *clipView = (NSClipView *)view;
+        NSScrollView *scrollView = clipView.enclosingScrollView;
+        if (scrollView != nil && [self zest_shouldClearScrollView:scrollView]) {
+            clipView.drawsBackground = NO;
+            clipView.backgroundColor = NSColor.clearColor;
+        }
+    }
+
+    if ([view isKindOfClass:[NSTableView class]]) {
+        ((NSTableView *)view).backgroundColor = NSColor.clearColor;
+    } else if ([view isKindOfClass:[NSCollectionView class]]) {
+        ((NSCollectionView *)view).backgroundColors = @[ NSColor.clearColor ];
+    }
+
+    for (NSView *subview in view.subviews.copy) {
+        [self zest_clearScrollableBackgroundsInView:subview];
+    }
+}
+
 - (void)zest_addVisualEffectView:(NSWindow*)theWindow {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -99,7 +193,13 @@ static void             *isActive = &isActive;
     }
 
     NSView *contentView = theWindow.contentView;
-    if (contentView == nil || objc_getAssociatedObject(contentView, isActive) != nil) {
+    if (contentView == nil) {
+        return;
+    }
+
+    [self zest_clearScrollableBackgroundsInView:contentView];
+
+    if (objc_getAssociatedObject(contentView, isActive) != nil) {
         return;
     }
 
