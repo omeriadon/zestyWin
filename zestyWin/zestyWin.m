@@ -192,9 +192,20 @@ static CGRect zest_invokeRect(id target, SEL selector) {
     }
 
     NSString *className = NSStringFromClass(window.class);
-    return ![className containsString:@"Menu"] &&
-           ![className containsString:@"StatusBar"] &&
-           ![className containsString:@"Popover"];
+    if ([className containsString:@"Menu"] ||
+        [className containsString:@"StatusBar"] ||
+        [className containsString:@"Popover"]) {
+        return NO;
+    }
+
+    if ((window.collectionBehavior & NSWindowCollectionBehaviorTransient) != 0) {
+        return NO;
+    }
+
+    NSWindowStyleMask styleMask = window.styleMask;
+    BOOL isDocumentWindow = (styleMask & NSWindowStyleMaskTitled) != 0;
+    BOOL isFullScreenWindow = (styleMask & NSWindowStyleMaskFullScreen) != 0;
+    return isDocumentWindow || isFullScreenWindow;
 }
 
 - (void)zest_suppressBackgroundForLayer:(CALayer *)layer {
@@ -662,7 +673,7 @@ static CGRect zest_invokeRect(id target, SEL selector) {
         sharedDict = [sharedPrefs dictionaryRepresentation];
     }
     // Blacklist
-    NSArray *blacklist = @[ @"com.apple.finder", @"com.apple.iTunes", @"com.apple.Terminal", @"com.sublimetext.2", @"com.sublimetext.3", @"com.apple.dt.Xcode", @"com.MrKai77.Loop", @"com.apple.notificationcenterui", @"com.google.Chrome.canary", @"com.google.Chrome", @"com.apple.TextEdit", @"org.w0lf.cDock"];
+    NSArray *blacklist = @[ @"com.apple.finder", @"com.apple.iTunes", @"com.apple.Terminal", @"com.sublimetext.2", @"com.sublimetext.3", @"com.apple.dt.Xcode", @"com.MrKai77.Loop", @"com.apple.Siri", @"com.apple.MenuBarAgent", @"com.apple.controlcenter", @"com.apple.systemuiserver", @"com.apple.notificationcenterui", @"com.google.Chrome.canary", @"com.google.Chrome", @"com.apple.TextEdit", @"org.w0lf.cDock"];
     for (id item in blacklist)
         if ([sharedDict objectForKey:item] == nil)
             [sharedPrefs setInteger:0 forKey:item];

@@ -10,6 +10,10 @@ com.macenhance.IChelper.plist
 MacForge
 Xcode
 Loop
+Siri
+MenuBarAgent
+ControlCenter
+SystemUIServer
 com.sindresorhus.Plain-Text-Editor
 StepTwo
 BasiliskII
