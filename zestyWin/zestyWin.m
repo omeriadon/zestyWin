@@ -23,6 +23,7 @@
 @end
 
 @interface zestyWin : NSObject
+- (BOOL)zest_isSystemSettingsExtensionProcess;
 @end
 
 zestyWin                *plugin;
@@ -30,6 +31,7 @@ static NSUserDefaults   *sharedPrefs = nil;
 static NSDictionary     *sharedDict = nil;
 static void             *backgroundEffect = &backgroundEffect;
 static void             *deferredCleanupPending = &deferredCleanupPending;
+static void             *deferredDynamicCleanupPending = &deferredDynamicCleanupPending;
 static void             *suppressesLayerBackground = &suppressesLayerBackground;
 static void             *suppressesLayerOpacity = &suppressesLayerOpacity;
 static void             *calendarGridOverlay = &calendarGridOverlay;
@@ -143,8 +145,8 @@ static CGRect zest_invokeRect(id target, SEL selector) {
                            selector:@selector(zest_windowDidUpdate:)
                                name:NSWindowDidUpdateNotification
                              object:nil];
-
     [self zest_addEffectsToExistingWindows];
+    [self zest_scheduleDeferredDynamicCleanup];
 
     NSOperatingSystemVersion osVersion = [[NSProcessInfo processInfo] operatingSystemVersion];
     NSLog(@"macOS %ld.%ld, zestyWin loaded...", (long)osVersion.majorVersion, (long)osVersion.minorVersion);
@@ -152,6 +154,7 @@ static CGRect zest_invokeRect(id target, SEL selector) {
 
 - (void)zest_applicationDidFinishLaunching:(NSNotification *)notification {
     [self zest_addEffectsToExistingWindows];
+    [self zest_scheduleDeferredDynamicCleanup];
 }
 
 - (void)zest_addEffectsToExistingWindows {
@@ -178,7 +181,7 @@ static CGRect zest_invokeRect(id target, SEL selector) {
     NSURL *bundleURL = NSBundle.mainBundle.bundleURL;
     NSString *extension = bundleURL.pathExtension.lowercaseString;
     if ([extension isEqualToString:@"appex"] || [extension isEqualToString:@"xpc"]) {
-        return NO;
+        return [self zest_isSystemSettingsExtensionProcess];
     }
 
     NSString *path = bundleURL.path;
@@ -196,6 +199,12 @@ static CGRect zest_invokeRect(id target, SEL selector) {
         [className containsString:@"StatusBar"] ||
         [className containsString:@"Popover"]) {
         return NO;
+    }
+
+    // Settings panes live in untitled _EXSceneWindow instances. Restrict the
+    // exception to system Settings extensions so transient UI stays untouched.
+    if ([self zest_isSystemSettingsExtensionProcess]) {
+        return YES;
     }
 
     if ((window.collectionBehavior & NSWindowCollectionBehaviorTransient) != 0) {
@@ -356,31 +365,110 @@ static CGRect zest_invokeRect(id target, SEL selector) {
     }
 }
 
-- (void)zest_clearMessagesUIKitView:(id)view rootSize:(CGSize)rootSize {
+- (void)zest_clearSystemSettingsExtensionBackgroundsInView:(NSView *)view {
+    if (view == nil || [view isKindOfClass:[ZestyBackgroundEffectView class]]) {
+        return;
+    }
+
+    NSString *className = NSStringFromClass(view.class);
+    if ([className isEqualToString:@"_NSScrollViewContentBackgroundView"]) {
+        view.hidden = YES;
+        return;
+    }
+
+    [self zest_clearSwiftUIGroupBackgroundInView:view];
+
+    if ([view isKindOfClass:[NSScrollView class]]) {
+        NSScrollView *scrollView = (NSScrollView *)view;
+        scrollView.drawsBackground = NO;
+        scrollView.backgroundColor = NSColor.clearColor;
+        scrollView.contentView.drawsBackground = NO;
+        scrollView.contentView.backgroundColor = NSColor.clearColor;
+        [self zest_suppressBackgroundForLayer:scrollView.layer];
+        [self zest_suppressBackgroundForLayer:scrollView.contentView.layer];
+        if (scrollView.documentView.layer.contents == nil) {
+            [self zest_suppressBackgroundForLayer:scrollView.documentView.layer];
+        }
+    } else if ([view isKindOfClass:[NSClipView class]]) {
+        NSClipView *clipView = (NSClipView *)view;
+        clipView.drawsBackground = NO;
+        clipView.backgroundColor = NSColor.clearColor;
+        [self zest_suppressBackgroundForLayer:clipView.layer];
+    }
+
+    for (NSView *subview in view.subviews.copy) {
+        [self zest_clearSystemSettingsExtensionBackgroundsInView:subview];
+    }
+}
+
+- (BOOL)zest_isSystemSettingsExtensionProcess {
+    NSURL *bundleURL = NSBundle.mainBundle.bundleURL;
+    NSString *bundleIdentifier = NSBundle.mainBundle.bundleIdentifier.lowercaseString;
+    NSString *path = bundleURL.path;
+    return [bundleURL.pathExtension.lowercaseString isEqualToString:@"appex"] &&
+           [path containsString:@"/System/Library/ExtensionKit/Extensions/"] &&
+           [bundleIdentifier containsString:@"settings"];
+}
+
+- (void)zest_clearUIKitView:(id)view rootSize:(CGSize)rootSize {
     NSString *className = NSStringFromClass([view class]);
     Class scrollViewClass = NSClassFromString(@"UIScrollView");
+    Class windowClass = NSClassFromString(@"UIWindow");
     CGRect bounds = zest_invokeRect(view, @selector(bounds));
     BOOL fillsRoot = rootSize.width > 0.0 && rootSize.height > 0.0 &&
                      CGRectGetWidth(bounds) >= rootSize.width * 0.75 &&
                      CGRectGetHeight(bounds) >= rootSize.height * 0.75;
     BOOL isScrollView = scrollViewClass != Nil && [view isKindOfClass:scrollViewClass];
+    BOOL isWindow = windowClass != Nil && [view isKindOfClass:windowClass];
     BOOL isExplicitBackground = [className containsString:@"CKGradientReferenceView"];
     BOOL isRootFillView = [className isEqualToString:@"UIView"] && fillsRoot;
 
-    if (isScrollView || isExplicitBackground || isRootFillView) {
+    if (isScrollView || isWindow || isExplicitBackground || isRootFillView) {
+        // Keep UIKit's backing layers intact. Catalyst uses them for event routing,
+        // and suppressing one of the transcript layers makes Messages unscrollable.
         id clearColor = zest_invokeObject(NSClassFromString(@"UIColor"), @selector(clearColor));
         zest_invokeObjectArgument(view, @selector(setBackgroundColor:), clearColor);
         zest_invokeBooleanArgument(view, @selector(setOpaque:), NO);
-        [self zest_suppressBackgroundForLayer:zest_invokeObject(view, @selector(layer))];
     }
 
     NSArray *subviews = zest_invokeObject(view, @selector(subviews));
     for (id subview in subviews.copy) {
-        [self zest_clearMessagesUIKitView:subview rootSize:rootSize];
+        [self zest_clearUIKitView:subview rootSize:rootSize];
     }
 }
 
-- (void)zest_clearMessagesUIKitBackgrounds {
+- (void)zest_runDeferredDynamicCleanupWithRemainingPasses:(NSUInteger)remainingPasses {
+    if (remainingPasses == 0) {
+        objc_setAssociatedObject(self, deferredDynamicCleanupPending, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    if ([self zest_isSystemSettingsExtensionProcess]) {
+        [self zest_addEffectsToExistingWindows];
+    }
+    [self zest_clearUIKitBackgroundsForCurrentProcess];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self zest_runDeferredDynamicCleanupWithRemainingPasses:remainingPasses - 1];
+    });
+}
+
+- (void)zest_scheduleDeferredDynamicCleanup {
+    BOOL needsDynamicCleanup =
+        [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"] ||
+        [self zest_isSystemSettingsExtensionProcess];
+    if (!needsDynamicCleanup ||
+        objc_getAssociatedObject(self, deferredDynamicCleanupPending) != nil) {
+        return;
+    }
+
+    objc_setAssociatedObject(self, deferredDynamicCleanupPending, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self zest_runDeferredDynamicCleanupWithRemainingPasses:30];
+}
+
+- (void)zest_clearUIKitBackgroundsForCurrentProcess {
     if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) {
         return;
     }
@@ -390,7 +478,7 @@ static CGRect zest_invokeRect(id target, SEL selector) {
     NSArray *windows = zest_invokeObject(application, @selector(windows));
     for (id window in windows.copy) {
         CGRect bounds = zest_invokeRect(window, @selector(bounds));
-        [self zest_clearMessagesUIKitView:window rootSize:bounds.size];
+        [self zest_clearUIKitView:window rootSize:bounds.size];
     }
 }
 
@@ -592,8 +680,20 @@ static CGRect zest_invokeRect(id target, SEL selector) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
-    [self zest_clearScrollableBackgroundsInView:contentView];
-    [self zest_clearMessagesUIKitBackgrounds];
+    if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.systempreferences"]) {
+        theWindow.opaque = NO;
+        theWindow.backgroundColor = NSColor.clearColor;
+        [self zest_suppressBackgroundForLayer:contentView.layer];
+    }
+
+    if ([self zest_isSystemSettingsExtensionProcess]) {
+        theWindow.opaque = NO;
+        theWindow.backgroundColor = NSColor.clearColor;
+        [self zest_clearSystemSettingsExtensionBackgroundsInView:contentView];
+    } else {
+        [self zest_clearScrollableBackgroundsInView:contentView];
+    }
+    [self zest_clearUIKitBackgroundsForCurrentProcess];
 
     ZestyBackgroundEffectView *effectView = objc_getAssociatedObject(theWindow, backgroundEffect);
     if (![self zest_shouldInstallEffectInCurrentProcess]) {
