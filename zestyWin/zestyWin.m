@@ -22,8 +22,20 @@
 
 @end
 
+@interface ZestyTintView : NSView
+@end
+
+@implementation ZestyTintView
+
+- (NSView *)hitTest:(NSPoint)point {
+    return nil;
+}
+
+@end
+
 @interface zestyWin : NSObject
 - (BOOL)zest_isSystemSettingsExtensionProcess;
+- (void)zest_addEffectsToExistingWindows;
 @end
 
 zestyWin                *plugin;
@@ -32,11 +44,62 @@ static NSDictionary     *sharedDict = nil;
 static void             *backgroundEffect = &backgroundEffect;
 static void             *deferredCleanupPending = &deferredCleanupPending;
 static void             *deferredDynamicCleanupPending = &deferredDynamicCleanupPending;
+static void             *clearedUIKitBackground = &clearedUIKitBackground;
 static void             *suppressesLayerBackground = &suppressesLayerBackground;
 static void             *suppressesLayerOpacity = &suppressesLayerOpacity;
 static void             *calendarGridOverlay = &calendarGridOverlay;
 static IMP              originalLayerSetBackgroundColor = NULL;
 static IMP              originalLayerSetOpacity = NULL;
+static NSColor          *windowTintColor = nil;
+// Holds a hex colour and an opacity, like "#000000 0.3". Kept in the tweaks
+// folder because sandboxed apps can read it there.
+static NSString *const  windowTintPath = @"/private/var/ammonia/core/tweaks/.window-tint";
+static NSString *const  windowTintNotification = @"com.omeriadon.windowTint.changed";
+
+static void zest_reloadWindowTint(void) {
+    windowTintColor = nil;
+    NSString *text = [NSString stringWithContentsOfFile:windowTintPath encoding:NSUTF8StringEncoding error:nil];
+    NSArray<NSString *> *parts = [[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+        filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
+    if (parts.count < 2) {
+        return;
+    }
+
+    unsigned int rgb = 0;
+    NSString *hex = [parts[0] stringByReplacingOccurrencesOfString:@"#" withString:@""];
+    double opacity = MIN(parts[1].doubleValue, 1.0);
+    if (![[NSScanner scannerWithString:hex] scanHexInt:&rgb] || opacity <= 0.0) {
+        return;
+    }
+
+    windowTintColor = [NSColor colorWithSRGBRed:((rgb >> 16) & 0xFF) / 255.0
+                                          green:((rgb >> 8) & 0xFF) / 255.0
+                                           blue:(rgb & 0xFF) / 255.0
+                                          alpha:opacity];
+}
+
+// A solid colour over the blur, under the window's content.
+static void zest_applyWindowTint(NSView *effectView) {
+    ZestyTintView *tintView = nil;
+    for (NSView *subview in effectView.subviews) {
+        if ([subview isKindOfClass:[ZestyTintView class]]) {
+            tintView = (ZestyTintView *)subview;
+        }
+    }
+
+    if (windowTintColor == nil) {
+        [tintView removeFromSuperview];
+        return;
+    }
+
+    if (tintView == nil) {
+        tintView = [[ZestyTintView alloc] initWithFrame:effectView.bounds];
+        tintView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        tintView.wantsLayer = YES;
+        [effectView addSubview:tintView];
+    }
+    tintView.layer.backgroundColor = windowTintColor.CGColor;
+}
 
 static void zest_layerSetBackgroundColor(CALayer *layer, SEL selector, CGColorRef color) {
     if (objc_getAssociatedObject(layer, suppressesLayerBackground) != nil) {
@@ -93,6 +156,15 @@ static void zest_invokeBooleanArgument(id target, SEL selector, BOOL argument) {
     ((void (*)(id, SEL, BOOL))implementation)(target, selector, argument);
 }
 
+static id zest_invokeCGFloatArgument(id target, SEL selector, CGFloat argument) {
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return nil;
+    }
+
+    IMP implementation = [target methodForSelector:selector];
+    return ((id (*)(id, SEL, CGFloat))implementation)(target, selector, argument);
+}
+
 static CGRect zest_invokeRect(id target, SEL selector) {
     if (target == nil || ![target respondsToSelector:selector]) {
         return CGRectZero;
@@ -131,6 +203,14 @@ static CGRect zest_invokeRect(id target, SEL selector) {
     }
 
     zest_installLayerHooks();
+    zest_reloadWindowTint();
+    [NSDistributedNotificationCenter.defaultCenter addObserverForName:windowTintNotification
+                                                               object:nil
+                                                                queue:NSOperationQueue.mainQueue
+                                                           usingBlock:^(__unused NSNotification *notification) {
+        zest_reloadWindowTint();
+        [self zest_addEffectsToExistingWindows];
+    }];
 
     NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
     [notificationCenter addObserver:self
@@ -410,31 +490,44 @@ static CGRect zest_invokeRect(id target, SEL selector) {
            [bundleIdentifier containsString:@"settings"];
 }
 
-- (void)zest_clearUIKitView:(id)view rootSize:(CGSize)rootSize {
+- (BOOL)zest_clearUIKitView:(id)view rootSize:(CGSize)rootSize {
     NSString *className = NSStringFromClass([view class]);
-    Class scrollViewClass = NSClassFromString(@"UIScrollView");
     Class windowClass = NSClassFromString(@"UIWindow");
     CGRect bounds = zest_invokeRect(view, @selector(bounds));
     BOOL fillsRoot = rootSize.width > 0.0 && rootSize.height > 0.0 &&
                      CGRectGetWidth(bounds) >= rootSize.width * 0.75 &&
                      CGRectGetHeight(bounds) >= rootSize.height * 0.75;
-    BOOL isScrollView = scrollViewClass != Nil && [view isKindOfClass:scrollViewClass];
+    BOOL isTranscriptScrollView = [className isEqualToString:@"CKTranscriptCollectionView"];
     BOOL isWindow = windowClass != Nil && [view isKindOfClass:windowClass];
     BOOL isExplicitBackground = [className containsString:@"CKGradientReferenceView"];
     BOOL isRootFillView = [className isEqualToString:@"UIView"] && fillsRoot;
 
-    if (isScrollView || isWindow || isExplicitBackground || isRootFillView) {
-        // Keep UIKit's backing layers intact. Catalyst uses them for event routing,
-        // and suppressing one of the transcript layers makes Messages unscrollable.
+    BOOL shouldClearBackground = isTranscriptScrollView || isWindow ||
+                                 isExplicitBackground || isRootFillView;
+    if (shouldClearBackground &&
+        objc_getAssociatedObject(view, clearedUIKitBackground) == nil) {
         id clearColor = zest_invokeObject(NSClassFromString(@"UIColor"), @selector(clearColor));
-        zest_invokeObjectArgument(view, @selector(setBackgroundColor:), clearColor);
+        id backgroundColor = clearColor;
+        if (isTranscriptScrollView) {
+            // Catalyst's host surface uses pixel alpha for wheel-event hit testing.
+            // Retain an imperceptible alpha floor so transparent scroll regions
+            // remain interactive without changing their visible material.
+            backgroundColor = zest_invokeCGFloatArgument(clearColor,
+                                                          @selector(colorWithAlphaComponent:),
+                                                          1.0 / 255.0);
+        }
+        zest_invokeObjectArgument(view, @selector(setBackgroundColor:), backgroundColor);
         zest_invokeBooleanArgument(view, @selector(setOpaque:), NO);
+        objc_setAssociatedObject(view, clearedUIKitBackground, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    BOOL foundTranscriptScrollView = isTranscriptScrollView;
     NSArray *subviews = zest_invokeObject(view, @selector(subviews));
     for (id subview in subviews.copy) {
-        [self zest_clearUIKitView:subview rootSize:rootSize];
+        foundTranscriptScrollView |= [self zest_clearUIKitView:subview rootSize:rootSize];
     }
+    return foundTranscriptScrollView;
 }
 
 - (void)zest_runDeferredDynamicCleanupWithRemainingPasses:(NSUInteger)remainingPasses {
@@ -444,10 +537,18 @@ static CGRect zest_invokeRect(id target, SEL selector) {
         return;
     }
 
-    if ([self zest_isSystemSettingsExtensionProcess]) {
+    BOOL isSettingsExtension = [self zest_isSystemSettingsExtensionProcess];
+    if (isSettingsExtension) {
         [self zest_addEffectsToExistingWindows];
     }
-    [self zest_clearUIKitBackgroundsForCurrentProcess];
+    BOOL foundTranscript = [self zest_clearUIKitBackgroundsForCurrentProcess];
+    BOOL isMessages =
+        [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"];
+    if (isMessages && foundTranscript) {
+        objc_setAssociatedObject(self, deferredDynamicCleanupPending, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self zest_runDeferredDynamicCleanupWithRemainingPasses:remainingPasses - 1];
@@ -455,9 +556,10 @@ static CGRect zest_invokeRect(id target, SEL selector) {
 }
 
 - (void)zest_scheduleDeferredDynamicCleanup {
-    BOOL needsDynamicCleanup =
-        [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"] ||
-        [self zest_isSystemSettingsExtensionProcess];
+    BOOL isMessages =
+        [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"];
+    BOOL isSettingsExtension = [self zest_isSystemSettingsExtensionProcess];
+    BOOL needsDynamicCleanup = isMessages || isSettingsExtension;
     if (!needsDynamicCleanup ||
         objc_getAssociatedObject(self, deferredDynamicCleanupPending) != nil) {
         return;
@@ -465,21 +567,23 @@ static CGRect zest_invokeRect(id target, SEL selector) {
 
     objc_setAssociatedObject(self, deferredDynamicCleanupPending, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [self zest_runDeferredDynamicCleanupWithRemainingPasses:30];
+    [self zest_runDeferredDynamicCleanupWithRemainingPasses:isMessages ? 150 : 30];
 }
 
-- (void)zest_clearUIKitBackgroundsForCurrentProcess {
+- (BOOL)zest_clearUIKitBackgroundsForCurrentProcess {
     if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) {
-        return;
+        return NO;
     }
 
     Class applicationClass = NSClassFromString(@"UIApplication");
     id application = zest_invokeObject(applicationClass, @selector(sharedApplication));
     NSArray *windows = zest_invokeObject(application, @selector(windows));
+    BOOL foundTranscript = NO;
     for (id window in windows.copy) {
         CGRect bounds = zest_invokeRect(window, @selector(bounds));
-        [self zest_clearUIKitView:window rootSize:bounds.size];
+        foundTranscript |= [self zest_clearUIKitView:window rootSize:bounds.size];
     }
+    return foundTranscript;
 }
 
 - (void)zest_clearLargeContainerBackgroundInView:(NSView *)view {
@@ -693,8 +797,6 @@ static CGRect zest_invokeRect(id target, SEL selector) {
     } else {
         [self zest_clearScrollableBackgroundsInView:contentView];
     }
-    [self zest_clearUIKitBackgroundsForCurrentProcess];
-
     ZestyBackgroundEffectView *effectView = objc_getAssociatedObject(theWindow, backgroundEffect);
     if (![self zest_shouldInstallEffectInCurrentProcess]) {
         [effectView removeFromSuperview];
@@ -728,6 +830,7 @@ static CGRect zest_invokeRect(id target, SEL selector) {
         [effectView removeFromSuperview];
         [windowFrameView addSubview:effectView positioned:NSWindowBelow relativeTo:contentView];
     }
+    zest_applyWindowTint(effectView);
 
     [CATransaction commit];
 }
